@@ -38,7 +38,9 @@ async function consultar(api, parametros, intentos = 4) {
   const url = `${api}?${new URLSearchParams(parametros)}`;
   for (let i = 1; i <= intentos; i++) {
     try {
-      const r = await fetch(url);
+      // Tiempo límite de 2 minutos por consulta: si SECOP se queda pegado, se reintenta
+      const r = await fetch(url, { signal: AbortSignal.timeout(120000) });
+      if (r.status === 429) { await esperar(15000 * i); throw new Error("SECOP pidió esperar (429)"); }
       if (!r.ok) throw new Error(`Error ${r.status}: ${(await r.text()).slice(0, 200)}`);
       return await r.json();
     } catch (error) {

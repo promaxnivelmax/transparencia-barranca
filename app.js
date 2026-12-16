@@ -20,6 +20,8 @@
 
 const API_SECOP2 = "https://www.datos.gov.co/resource/jbjy-vk9h.json";   // SECOP II contratos
 const API_INTEGRADO = "https://www.datos.gov.co/resource/rpmr-utcd.json"; // SECOP I + SECOP II
+const API_PROCESOS = "https://www.datos.gov.co/resource/p6dx-8zbt.json";  // SECOP II procesos (licitaciones)
+const SEGUNDOS_ESPERA = 40;   // si SECOP no responde en este tiempo, se reintenta
 
 // Entidades del Distrito que SECOP registra SIN ciudad (se identifican por NIT)
 const NITS_EXTRA = [
@@ -32,6 +34,8 @@ const NITS_EXTRA = [
 ];
 
 const BASE = `(ciudad = 'Barrancabermeja' OR nit_entidad in (${NITS_EXTRA.map(n => `'${n}'`).join(",")}))`;
+// Mismas entidades, en el conjunto de procesos (allí la ciudad se llama «ciudad_entidad»)
+const BASE_PROCESOS = `(ciudad_entidad = 'Barrancabermeja' OR nit_entidad in (${NITS_EXTRA.map(n => `'${n}'`).join(",")}))`;
 
 // Campos de cada contrato (sin cédulas, direcciones ni datos bancarios)
 const CAMPOS = [
@@ -139,15 +143,24 @@ const literal = v => `'${String(v).replace(/'/g, "''")}'`;
 
 async function consultar(url, intentos = 3, senal) {
   for (let i = 1; i <= intentos; i++) {
+    // Cada intento tiene tiempo límite: si SECOP se queda pegado, se vuelve a intentar en vez de esperar para siempre
+    const limite = new AbortController();
+    const reloj = setTimeout(() => limite.abort(), SEGUNDOS_ESPERA * 1000);
+    const cancelar = () => limite.abort();
+    if (senal) senal.addEventListener("abort", cancelar, { once: true });
     try {
-      const r = await fetch(url, senal ? { signal: senal } : undefined);
+      const r = await fetch(url, { signal: limite.signal });
+      if (r.status === 429) { await esperar(5000 * i); throw new Error("SECOP pidió esperar (muchas consultas)"); }
       if (!r.ok) throw new Error("La API respondió con error " + r.status);
       const datos = await r.json();
       if (!Array.isArray(datos)) throw new Error("Respuesta inesperada de la API");
       return datos;
     } catch (error) {
-      if (error.name === "AbortError" || i === intentos) throw error;
+      if (senal?.aborted || i === intentos) throw error; // la cancelaste tú, o ya no quedan intentos
       await esperar(1500 * i);
+    } finally {
+      clearTimeout(reloj);
+      if (senal) senal.removeEventListener("abort", cancelar);
     }
   }
 }
@@ -414,7 +427,8 @@ function limpiarFiltros() {
 function irA(pestana) {
   document.querySelectorAll(".pestana").forEach(s => s.classList.toggle("activa", s.dataset.tab === pestana));
   document.querySelectorAll(".pestana-btn").forEach(b => b.classList.toggle("activa", b.dataset.tab === pestana));
-  $("barraFiltros").classList.toggle("oculto", ["metodologia", "datos", "candidatos"].includes(pestana));
+  $("barraFiltros").classList.toggle("oculto", ["metodologia", "datos", "candidatos", "licitaciones"].includes(pestana));
+  if (pestana === "licitaciones") pintarLicitaciones();
   if (pestana === "datos") pintarDatosBarranca();
   if (pestana === "candidatos") pintarCandidatos();
   if (pestana === "inicio") iniciarMapa();
@@ -903,15 +917,13 @@ async function buscarEnSecop(evento) {
   evento.preventDefault();
   const tipo = $("tipoBusqueda").value;
   const texto = $("textoBusqueda").value;
-  const alcance = $("alcanceBusqueda").value;
 
   let filtro;
   try { filtro = condicionBusqueda(tipo, texto); }
   catch (error) { $("resultadoBusquedaInfo").textContent = error.message; return; }
 
-  if (alcance === "barranca") {
-    filtro += ` AND (municipio_entidad = 'Barrancabermeja' OR ${NITS_EXTRA.map(n => `nit_de_la_entidad like '${n}%'`).join(" OR ")})`;
-  }
+  // Solo entidades de Barrancabermeja
+  filtro += ` AND (municipio_entidad = 'Barrancabermeja' OR ${NITS_EXTRA.map(n => `nit_de_la_entidad like '${n}%'`).join(" OR ")})`;
 
   // Si había una búsqueda en curso, se cancela y se empieza la nueva
   if (app.busqueda) app.busqueda.abort();
@@ -922,9 +934,7 @@ async function buscarEnSecop(evento) {
   $("resumenBusqueda").hidden = true;
   $("contenedorResultados").hidden = true;
   $("tablaResultados").innerHTML = "";
-  $("resultadoBusquedaInfo").textContent = alcance === "colombia"
-    ? `Buscando «${texto.trim()}» en todo el país… puede tardar hasta un minuto.`
-    : `Buscando «${texto.trim()}» en SECOP I y SECOP II…`;
+  $("resultadoBusquedaInfo").textContent = `Buscando «${texto.trim()}» en SECOP I y SECOP II…`;
 
   try {
     const p = new URLSearchParams({ $select: CAMPOS_INTEGRADO.join(","), $where: filtro, $order: "fecha_de_firma_del_contrato DESC", $limit: 1000 });
@@ -1047,6 +1057,219 @@ async function abrirEnSecop(id, boton) {
   }
 }
 
+// ===== LICITACIONES =====
+// Procesos que las entidades de Barrancabermeja publican en SECOP II para recibir ofertas.
+// Se consultan en vivo (conjunto p6dx-8zbt) y se agrupan por etapa.
+
+const licitaciones = { promesa: null, lista: [], estado: "abiertas", visibles: 0, fecha: null };
+const POR_PAGINA_LICITACIONES = 30;
+const ESTADOS_LICITACION = {
+  abiertas: { nombre: "Recibiendo ofertas", clase: "abierta" },
+  evaluacion: { nombre: "En evaluación", clase: "evaluacion" },
+  adjudicadas: { nombre: "Adjudicada", clase: "adjudicada" },
+  canceladas: { nombre: "Cancelada", clase: "cancelada" },
+  otras: { nombre: "Otro estado", clase: "" }
+};
+
+const CAMPOS_PROCESO = [
+  "id_del_proceso", "id_del_portafolio", "referencia_del_proceso", "entidad", "nombre_de_la_unidad_de",
+  "nombre_del_procedimiento", "descripci_n_del_procedimiento", "modalidad_de_contratacion", "tipo_de_contrato",
+  "precio_base", "estado_del_procedimiento", "estado_resumen", "estado_de_apertura_del_proceso", "adjudicado",
+  "valor_total_adjudicacion", "nombre_del_proveedor", "fecha_de_publicacion_del", "fecha_de_recepcion_de",
+  "duracion", "unidad_de_duracion", "proveedores_que_manifestaron", "respuestas_al_procedimiento", "urlproceso"
+];
+
+// Decide en qué etapa va un proceso
+function etapaLicitacion(p, ahora) {
+  const estado = (p.estado_del_procedimiento || "").toLowerCase();
+  if (estado === "cancelado") return "canceladas";
+  if (estado === "seleccionado" || p.adjudicado === "Si") return "adjudicadas";
+  const cierre = p.fecha_de_recepcion_de ? new Date(p.fecha_de_recepcion_de) : null;
+  if (estado === "publicado" || estado === "abierto") {
+    if (cierre && !isNaN(cierre)) return cierre > ahora ? "abiertas" : "evaluacion";
+    // Sin fecha de cierre (por ejemplo, régimen especial de colegios): abierta si tiene menos de 30 días
+    const publicado = new Date(p.fecha_de_publicacion_del);
+    return ahora - publicado < 30 * 864e5 ? "abiertas" : "evaluacion";
+  }
+  if (estado === "evaluación" || estado === "evaluacion") {
+    // Prepliegos que todavía reciben observaciones u ofertas
+    return cierre && cierre > ahora ? "abiertas" : "evaluacion";
+  }
+  return "otras";
+}
+
+function prepararLicitacion(p, ahora) {
+  const etapa = etapaLicitacion(p, ahora);
+  const url = p.urlproceso?.url || "";
+  return {
+    id: p.id_del_proceso,
+    portafolio: p.id_del_portafolio || p.id_del_proceso,
+    referencia: (p.referencia_del_proceso || p.id_del_proceso || "").replace(/\s*\((Presentación de oferta|Presentación de observaciones)\)\s*$/i, ""),
+    entidad: p.entidad || "Sin dato",
+    dependencia: p.nombre_de_la_unidad_de && p.nombre_de_la_unidad_de !== "No Definido" ? p.nombre_de_la_unidad_de : "",
+    nombre: p.nombre_del_procedimiento || "Sin nombre",
+    descripcion: p.descripci_n_del_procedimiento || "",
+    modalidad: p.modalidad_de_contratacion || "Sin dato",
+    tipo: p.tipo_de_contrato && p.tipo_de_contrato !== "No Especificado" ? p.tipo_de_contrato : "",
+    precio: Number(p.precio_base) || 0,
+    adjudicado: Number(p.valor_total_adjudicacion) || 0,
+    ganador: p.nombre_del_proveedor && p.nombre_del_proveedor !== "No Definido" ? p.nombre_del_proveedor : "",
+    publicado: p.fecha_de_publicacion_del || "",
+    cierre: p.fecha_de_recepcion_de || "",
+    fase: p.estado_resumen && p.estado_resumen !== "No Definido" ? p.estado_resumen : "",
+    interesados: Number(p.proveedores_que_manifestaron) || 0,
+    ofertas: Number(p.respuestas_al_procedimiento) || 0,
+    duracion: p.duracion && Number(p.duracion) ? `${p.duracion} ${(p.unidad_de_duracion || "").toLowerCase()}` : "",
+    url: /^https:\/\//.test(url) ? url : "",
+    etapa
+  };
+}
+
+async function descargarLicitaciones(dias) {
+  const desde = hoyISO(-dias);
+  const clave = `licitaciones-${dias}`;
+  const guardado = await leerMemoria(clave);
+  // Se reutiliza lo consultado hace menos de 30 minutos
+  if (guardado && Date.now() - guardado.fecha < 30 * 60 * 1000) return guardado;
+
+  const filas = await consultar(`${API_PROCESOS}?${new URLSearchParams({
+    $select: CAMPOS_PROCESO.join(","),
+    $where: `${BASE_PROCESOS} AND fecha_de_publicacion_del >= '${desde}T00:00:00'` +
+            ` AND modalidad_de_contratacion != 'Contratación directa' AND modalidad_de_contratacion != 'No Definido'` +
+            ` AND estado_del_procedimiento != 'Borrador' AND estado_del_procedimiento != 'Aprobado'`,
+    $order: "fecha_de_publicacion_del DESC",
+    $limit: 5000
+  })}`);
+  const resultado = { fecha: Date.now(), filas };
+  guardarMemoria(clave, resultado);
+  return resultado;
+}
+
+async function pintarLicitaciones() {
+  const dias = Number($("periodoLicitacion").value) || 365;
+  if (!licitaciones.promesa) {
+    $("contadorLicitaciones").textContent = "Consultando los procesos en SECOP II…";
+    $("listaLicitaciones").innerHTML = '<div class="cargando-licitaciones"><span></span><span></span><span></span></div>';
+    licitaciones.promesa = descargarLicitaciones(dias);
+  }
+  let datos;
+  try { datos = await licitaciones.promesa; }
+  catch (error) {
+    console.error(error);
+    licitaciones.promesa = null;
+    $("contadorLicitaciones").textContent = "SECOP no respondió. Vuelve a abrir esta pestaña en un momento.";
+    $("listaLicitaciones").innerHTML = "";
+    return;
+  }
+
+  const ahora = new Date();
+  // Un mismo proceso aparece una vez por etapa (prepliegos, pliegos…): se deja la publicación más reciente
+  const porPortafolio = new Map();
+  datos.filas.map(p => prepararLicitacion(p, ahora)).forEach(l => {
+    const previo = porPortafolio.get(l.portafolio);
+    if (!previo || l.publicado > previo.publicado) porPortafolio.set(l.portafolio, l);
+  });
+  licitaciones.lista = [...porPortafolio.values()];
+  licitaciones.fecha = datos.fecha;
+
+  // Lista de entidades para el filtro
+  const entidades = [...new Set(licitaciones.lista.map(l => l.entidad))].sort((a, b) => a.localeCompare(b, "es"));
+  const elegida = $("entidadLicitacion").value;
+  $("entidadLicitacion").innerHTML = '<option value="">Todas las entidades</option>' +
+    entidades.map(e => `<option ${e === elegida ? "selected" : ""}>${escapar(e)}</option>`).join("");
+
+  // Indicadores
+  const grupo = etapa => licitaciones.lista.filter(l => l.etapa === etapa);
+  const abiertas = grupo("abiertas"), evaluacion = grupo("evaluacion"), adjudicadas = grupo("adjudicadas");
+  const suma = (lista, campo) => lista.reduce((s, l) => s + l[campo], 0);
+  const proxima = abiertas.filter(l => l.cierre).sort((a, b) => a.cierre.localeCompare(b.cierre))[0];
+  const ahorro = adjudicadas.filter(l => l.precio && l.adjudicado && l.adjudicado <= l.precio);
+  const pctAhorro = suma(ahorro, "precio") ? (1 - suma(ahorro, "adjudicado") / suma(ahorro, "precio")) * 100 : 0;
+  const tarjeta = (estado, titulo, valor, nota, clase = "") =>
+    `<button class="kpi vidrio kpi-boton ${clase}" data-estado="${estado}"><span>${titulo}</span><strong>${valor}</strong><small>${nota}</small></button>`;
+  $("kpisLicitaciones").innerHTML = [
+    tarjeta("abiertas", "Recibiendo ofertas", numero(abiertas.length), `${pesosCorto(suma(abiertas, "precio"))} en presupuesto`, "alerta pulso-kpi"),
+    tarjeta("abiertas", "Próximo cierre", proxima ? cuentaRegresiva(proxima.cierre, ahora) : "—", proxima ? escapar(recortar(proxima.nombre, 60)) : "Ningún proceso con fecha de cierre"),
+    tarjeta("evaluacion", "En evaluación", numero(evaluacion.length), `${pesosCorto(suma(evaluacion, "precio"))} en presupuesto`),
+    tarjeta("adjudicadas", "Adjudicadas", numero(adjudicadas.length), `${pesosCorto(suma(adjudicadas, "adjudicado"))} adjudicados`),
+    tarjeta("adjudicadas", "Diferencia frente al presupuesto", ahorro.length ? porcentaje(pctAhorro, 100) : "—", "cuánto menos se adjudicó frente al precio base")
+  ].join("");
+
+  pintarListaLicitaciones(true);
+}
+
+function cuentaRegresiva(cierre, ahora = new Date()) {
+  const ms = new Date(cierre) - ahora;
+  if (isNaN(ms)) return "Sin fecha";
+  if (ms <= 0) return "Cerrado";
+  const dias = Math.floor(ms / 864e5), horas = Math.floor(ms % 864e5 / 36e5);
+  if (dias >= 1) return `${dias} ${dias === 1 ? "día" : "días"}${horas ? ` y ${horas} h` : ""}`;
+  const minutos = Math.floor(ms % 36e5 / 6e4);
+  return `${horas} h ${minutos} min`;
+}
+
+const fechaHora = t => {
+  if (!t) return "Sin dato";
+  const d = new Date(t);
+  return isNaN(d) ? fecha(t) : d.toLocaleString("es-CO", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
+};
+
+function pintarListaLicitaciones(desdeCero) {
+  const texto = textoConsulta($("buscarLicitacion").value || "").normalize("NFD").replace(/[̀-ͯ]/g, "");
+  const entidad = $("entidadLicitacion").value;
+  const estado = licitaciones.estado;
+  const ahora = new Date();
+  const sinTildes = t => (t || "").toUpperCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+
+  let lista = licitaciones.lista.filter(l =>
+    (estado === "todas" || l.etapa === estado) &&
+    (!entidad || l.entidad === entidad) &&
+    (!texto || sinTildes(`${l.nombre} ${l.descripcion} ${l.entidad} ${l.dependencia} ${l.referencia} ${l.ganador}`).includes(texto)));
+
+  // Las abiertas, por la que cierra primero; las demás, las más recientes primero
+  lista.sort(estado === "abiertas"
+    ? (a, b) => (a.cierre || "9999").localeCompare(b.cierre || "9999")
+    : (a, b) => b.publicado.localeCompare(a.publicado));
+
+  if (desdeCero) licitaciones.visibles = 0;
+  licitaciones.visibles += POR_PAGINA_LICITACIONES;
+  const visibles = lista.slice(0, licitaciones.visibles);
+
+  const total = lista.reduce((s, l) => s + (l.etapa === "adjudicadas" && l.adjudicado ? l.adjudicado : l.precio), 0);
+  const consultado = licitaciones.fecha ? new Date(licitaciones.fecha).toLocaleTimeString("es-CO", { hour: "numeric", minute: "2-digit" }) : "";
+  $("contadorLicitaciones").textContent = lista.length
+    ? `${numero(lista.length)} procesos · ${pesosCorto(total)} · consultado en SECOP a las ${consultado}`
+    : `No hay procesos en este grupo con los filtros que escogiste · consultado en SECOP a las ${consultado}`;
+
+  $("listaLicitaciones").innerHTML = visibles.map((l, i) => {
+    const e = ESTADOS_LICITACION[l.etapa] || ESTADOS_LICITACION.otras;
+    const urgente = l.etapa === "abiertas" && l.cierre && new Date(l.cierre) - ahora < 3 * 864e5;
+    const valor = l.etapa === "adjudicadas" && l.adjudicado ? l.adjudicado : l.precio;
+    return `
+    <article class="tarjeta-licitacion ${e.clase} ${urgente ? "urgente" : ""}" style="animation-delay:${Math.min(i, 12) * 0.04}s">
+      <header>
+        <span class="etiqueta-etapa">${e.nombre}${l.fase && l.etapa !== "adjudicadas" ? ` · ${escapar(l.fase)}` : ""}</span>
+        <span class="referencia">${escapar(l.referencia)}</span>
+      </header>
+      <h3>${escapar(recortar(l.nombre, 140))}</h3>
+      <p class="entidad">${escapar(l.entidad)}${l.dependencia ? ` · ${escapar(l.dependencia)}` : ""}</p>
+      <div class="monto">${pesos(valor)}<small>${l.etapa === "adjudicadas" && l.adjudicado ? "valor adjudicado" : "precio base"}</small></div>
+      <div class="datos">
+        <div><b>${escapar(l.modalidad)}</b>modalidad</div>
+        <div><b>${fecha(l.publicado)}</b>publicado</div>
+        ${l.etapa === "abiertas"
+          ? `<div class="cierre"><b>${l.cierre ? cuentaRegresiva(l.cierre, ahora) : "Sin fecha"}</b>${l.cierre ? `cierra ${fechaHora(l.cierre)}` : "para el cierre"}</div>`
+          : l.etapa === "adjudicadas"
+            ? `<div><b>${l.ganador ? `<button class="enlace-contratista" data-perfil="${escapar(l.ganador)}">${escapar(recortar(l.ganador, 40))}</button>` : "Sin dato"}</b>ganador</div>`
+            : `<div><b>${l.cierre ? fecha(l.cierre) : "Sin dato"}</b>cierre de ofertas</div>`}
+      </div>
+      ${l.etapa === "adjudicadas" && l.precio && l.adjudicado ? `<p class="nota-pequena">Precio base ${pesos(l.precio)}${l.ofertas ? ` · ${numero(l.ofertas)} ${l.ofertas === 1 ? "oferta" : "ofertas"}` : ""}</p>` : ""}
+      ${l.url ? `<a class="boton-secop" href="${escapar(l.url)}" target="_blank" rel="noopener">Ver proceso en SECOP ↗</a>` : ""}
+    </article>`;
+  }).join("");
+  $("btnMasLicitaciones").hidden = lista.length <= visibles.length;
+}
+
 // ===== PERFIL DEL CONTRATISTA =====
 // Todo lo que ha contratado una persona o empresa con las entidades de Barrancabermeja (SECOP II)
 
@@ -1146,10 +1369,7 @@ async function abrirPerfil(nombre) {
             <td><span class="etiqueta ${claseEstado(c.estado)}">${escapar(c.estado)}</span></td>
             <td class="valor">${pesos(c.valor)}</td><td><span class="etiqueta">${escapar(c.origen)}</span></td><td>${botonSecop(c.url)}</td>
           </tr>`).join("") || `<tr><td colspan="8">No se encontraron contratos con entidades de Barrancabermeja.</td></tr>`}</tbody>
-      </table></div>
-      <div class="acciones">
-        <button id="btnPerfilColombia" data-nombre="${escapar(nombre)}">🔎 Buscar en toda Colombia (SECOP I y II)</button>
-      </div>`;
+      </table></div>`;
 
     if (typeof Chart !== "undefined") {
       const filas = anios;
@@ -1426,7 +1646,6 @@ function iniciar() {
     const pareceContrato = /\d/.test(texto) && texto.length < 30;
     $("tipoBusqueda").value = soloNumeros ? "documento" : pareceContrato ? "contrato" : "nombre";
     $("textoBusqueda").value = texto;
-    $("alcanceBusqueda").value = "barranca";
     mostrarBusqueda();
     $("formBuscar").requestSubmit();
   });
@@ -1444,15 +1663,6 @@ function iniciar() {
   $("btnCerrarPerfil").addEventListener("click", () => $("perfil").close());
   $("perfilContenido").addEventListener("click", e => {
     if (e.target.closest("a")) return;
-    if (e.target.id === "btnPerfilColombia") {
-      $("perfil").close();
-      $("tipoBusqueda").value = "nombre";
-      $("textoBusqueda").value = e.target.dataset.nombre;
-      $("alcanceBusqueda").value = "colombia";
-      mostrarBusqueda();
-      $("formBuscar").requestSubmit();
-      return;
-    }
     const f = e.target.closest("tr[data-id]");
     if (f) abrirFicha(f.dataset.id);
   });
@@ -1511,6 +1721,23 @@ function iniciar() {
     if (abrir) abrirEnSecop(abrir.dataset.abrirSecop, abrir);
   });
   $("btnTodos").addEventListener("click", () => pintarContratos(false, 5000));
+
+  // Licitaciones
+  $("chipsLicitaciones").addEventListener("click", e => {
+    const chip = e.target.closest("[data-estado]");
+    if (!chip) return;
+    licitaciones.estado = chip.dataset.estado;
+    document.querySelectorAll("#chipsLicitaciones .chip").forEach(c => c.classList.toggle("activa", c === chip));
+    pintarListaLicitaciones(true);
+  });
+  $("buscarLicitacion").addEventListener("input", () => pintarListaLicitaciones(true));
+  $("entidadLicitacion").addEventListener("change", () => pintarListaLicitaciones(true));
+  $("periodoLicitacion").addEventListener("change", () => { licitaciones.promesa = null; pintarLicitaciones(); });
+  $("btnMasLicitaciones").addEventListener("click", () => pintarListaLicitaciones(false));
+  $("kpisLicitaciones").addEventListener("click", e => {
+    const k = e.target.closest("[data-estado]");
+    if (k) $("chipsLicitaciones").querySelector(`[data-estado="${k.dataset.estado}"]`)?.click();
+  });
 
   const inicial = location.hash.replace("#", "") === "buscar" ? "inicio" : location.hash.replace("#", "");
   if (document.querySelector(`.pestana[data-tab="${inicial}"]`)) irA(inicial);

@@ -509,3 +509,81 @@ tbody tr { animation: aparecerArriba 0.35s ease both; }
 
 /* Mapa de OpenStreetMap en modo oscuro (filtro sobre las imágenes del mapa) */
 .mapa-interactivo .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(0.9) contrast(0.9) grayscale(0.6); }
+
+/* =========================================================
+   LICITACIONES
+   ========================================================= */
+.pestana-nueva { position: relative; }
+.punto-nuevo {
+  position: absolute; top: 4px; right: 4px; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--amarillo); animation: brilloBoton 1.6s ease-out infinite;
+}
+.kpi-boton { text-align: left; font: inherit; color: var(--texto); cursor: pointer; border: 1px solid var(--borde-vidrio); transition: transform .25s ease, border-color .25s ease; }
+.kpi-boton:hover { transform: translateY(-3px); border-color: var(--amarillo); }
+.pulso-kpi strong { animation: titilar 2.4s ease-in-out infinite; color: var(--amarillo); }
+
+.filtros-licitaciones {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 20px 0 10px;
+}
+.filtros-licitaciones .chips { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
+.filtros-licitaciones input { grid-column: 1 / -1; }
+.chip {
+  border-radius: 999px; padding: 8px 16px; font-size: 13px; font-weight: 500;
+  background: var(--vidrio); color: var(--texto); border: 1px solid var(--borde-vidrio);
+  transition: background .25s ease, color .25s ease, transform .25s ease;
+}
+.chip:hover { transform: translateY(-2px); border-color: var(--amarillo); }
+.chip.activa { background: var(--amarillo); color: #0a0a0a; border-color: var(--amarillo); }
+
+.tarjetas-licitaciones { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; margin-top: 12px; }
+.tarjeta-licitacion {
+  position: relative; overflow: hidden; display: flex; flex-direction: column; gap: 8px;
+  background: rgba(255,255,255,0.05); border: 1px solid var(--borde-vidrio); border-radius: 16px; padding: 16px;
+  border-top: 4px solid var(--gris); animation: aparecerArriba .5s ease both;
+  transition: transform .3s ease, border-color .3s ease, background .3s ease;
+}
+.tarjeta-licitacion:hover { transform: translateY(-4px); background: rgba(255,255,255,0.09); border-color: var(--amarillo); }
+.tarjeta-licitacion.abierta { border-top-color: var(--amarillo); }
+.tarjeta-licitacion.adjudicada { border-top-color: var(--gris-claro); }
+.tarjeta-licitacion.cancelada { border-top-style: dashed; opacity: .8; }
+/* Brillo que recorre las tarjetas que cierran en menos de 3 días */
+.tarjeta-licitacion.urgente::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(110deg, transparent 30%, rgba(255,193,35,0.16) 50%, transparent 70%);
+  background-size: 250% 100%; animation: barrido 2.8s linear infinite;
+}
+@keyframes barrido { from { background-position: 150% 0; } to { background-position: -100% 0; } }
+.tarjeta-licitacion header { display: flex; justify-content: space-between; gap: 8px; align-items: center; flex-wrap: wrap; }
+.etiqueta-etapa {
+  font-size: 11px; text-transform: uppercase; letter-spacing: .6px; padding: 3px 10px; border-radius: 999px;
+  border: 1px solid var(--borde-vidrio); color: var(--texto-suave);
+}
+.abierta .etiqueta-etapa { background: var(--amarillo); color: #0a0a0a; border-color: var(--amarillo); }
+.tarjeta-licitacion .referencia { font-size: 11px; color: var(--texto-suave); }
+.tarjeta-licitacion h3 { font-size: 15px; line-height: 1.35; }
+.tarjeta-licitacion .entidad { font-size: 12px; color: var(--texto-suave); }
+.tarjeta-licitacion .monto { font-size: 22px; font-weight: 700; color: var(--amarillo); }
+.tarjeta-licitacion .monto small { display: block; font-size: 11px; font-weight: 400; color: var(--texto-suave); }
+.tarjeta-licitacion .datos { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; font-size: 11px; color: var(--texto-suave); }
+.tarjeta-licitacion .datos b { display: block; font-size: 13px; color: var(--texto); word-break: break-word; }
+.tarjeta-licitacion .cierre b { color: var(--amarillo); }
+.urgente .cierre b { animation: titilar 1.2s ease-in-out infinite; }
+.tarjeta-licitacion .boton-secop {
+  margin-top: auto; align-self: flex-start; font-size: 13px; color: var(--amarillo); text-decoration: none;
+  padding: 6px 12px; border-radius: 10px; border: 1px solid rgba(255,193,35,0.45);
+}
+.tarjeta-licitacion .boton-secop:hover { background: var(--amarillo-suave); }
+
+/* Puntos que saltan mientras carga */
+.cargando-licitaciones { display: flex; gap: 8px; justify-content: center; padding: 30px; grid-column: 1 / -1; }
+.cargando-licitaciones span { width: 12px; height: 12px; border-radius: 50%; background: var(--amarillo); animation: flotar .9s ease-in-out infinite; }
+.cargando-licitaciones span:nth-child(2) { animation-delay: .15s; }
+.cargando-licitaciones span:nth-child(3) { animation-delay: .3s; }
+
+@media (max-width: 700px) {
+  .filtros-licitaciones { grid-template-columns: 1fr; }
+  .tarjeta-licitacion .datos { grid-template-columns: 1fr 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tarjeta-licitacion, .tarjeta-licitacion.urgente::after, .punto-nuevo, .pulso-kpi strong, .urgente .cierre b { animation: none; }
+}

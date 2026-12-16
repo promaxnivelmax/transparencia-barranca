@@ -32,6 +32,7 @@
     </div>
     <nav class="menu" id="menu" aria-label="Secciones">
       <button class="pestana-btn activa" data-tab="inicio">Inicio</button>
+      <button class="pestana-btn pestana-nueva" data-tab="licitaciones">Licitaciones<span class="punto-nuevo" aria-hidden="true"></span></button>
       <button class="pestana-btn" data-tab="alertas">Alertas</button>
       <button class="pestana-btn" data-tab="entidades">Entidades</button>
       <button class="pestana-btn" data-tab="secretarias">Secretarías</button>
@@ -242,13 +243,9 @@
             <option value="objeto">Palabra en el objeto</option>
           </select>
           <input type="search" id="textoBusqueda" placeholder="Ej: Aseos y Servicios de Colombia" required>
-          <select id="alcanceBusqueda" aria-label="Dónde buscar">
-            <option value="barranca">Solo entidades de Barrancabermeja</option>
-            <option value="colombia">Toda Colombia</option>
-          </select>
           <button type="submit" id="btnBuscar">Buscar</button>
         </form>
-        <p id="resultadoBusquedaInfo" class="info-busqueda">Consejo: escribe el nombre con y sin tildes, o solo los apellidos. Si el contrato lo firmó una entidad de otro municipio (por ejemplo, la Gobernación), escoge «Toda Colombia».</p>
+        <p id="resultadoBusquedaInfo" class="info-busqueda">Consejo: escribe el nombre con y sin tildes, o solo los apellidos. Solo se buscan contratos de entidades de Barrancabermeja.</p>
         <div class="resumen-busqueda" id="resumenBusqueda" hidden></div>
         <div class="tabla-contenedor" id="contenedorResultados" hidden>
           <table>
@@ -310,6 +307,39 @@
           <h2>Estado reportado en SECOP</h2>
           <div class="lienzo"><canvas id="gEstados"></canvas></div>
         </article>
+      </div>
+    </section>
+
+    <!-- ===== PESTAÑA: ALERTAS ===== -->
+    <!-- ===== PESTAÑA: LICITACIONES (procesos en curso, en vivo desde SECOP II) ===== -->
+    <section class="pestana" data-tab="licitaciones">
+      <div class="vidrio bloque">
+        <div class="bloque-titulo">
+          <h2>Licitaciones y procesos de contratación</h2>
+          <p>Los procesos que las entidades de Barrancabermeja publican en SECOP II para que cualquier persona o empresa presente su oferta. Se consultan en vivo cada vez que abres esta pestaña. No incluye la contratación directa, porque esa no tiene competencia.</p>
+        </div>
+        <div class="kpis" id="kpisLicitaciones"></div>
+        <div class="filtros-licitaciones">
+          <div class="chips" id="chipsLicitaciones" role="tablist" aria-label="Estado del proceso">
+            <button class="chip activa" data-estado="abiertas">Recibiendo ofertas</button>
+            <button class="chip" data-estado="evaluacion">En evaluación</button>
+            <button class="chip" data-estado="adjudicadas">Adjudicadas</button>
+            <button class="chip" data-estado="canceladas">Canceladas</button>
+            <button class="chip" data-estado="todas">Todas</button>
+          </div>
+          <input type="search" id="buscarLicitacion" placeholder="Buscar por objeto, entidad, referencia o ganador…">
+          <select id="entidadLicitacion" aria-label="Entidad"><option value="">Todas las entidades</option></select>
+          <select id="periodoLicitacion" aria-label="Periodo">
+            <option value="90">Últimos 3 meses</option>
+            <option value="180">Últimos 6 meses</option>
+            <option value="365" selected>Último año</option>
+            <option value="730">Últimos 2 años</option>
+          </select>
+        </div>
+        <p class="nota-pequena" id="contadorLicitaciones">Cargando procesos desde SECOP II…</p>
+        <div id="listaLicitaciones" class="tarjetas-licitaciones"></div>
+        <div class="acciones centrado"><button id="btnMasLicitaciones" class="boton-secundario" hidden>Ver 30 más</button></div>
+        <p class="nota-pequena">Fuente: Colombia Compra Eficiente, «SECOP II – Procesos de contratación» (datos.gov.co, p6dx-8zbt). Si un proceso tuvo varias etapas (por ejemplo, prepliegos y pliegos definitivos), se muestra solo la más reciente. Las fechas de cierre son las que publica la entidad; confírmalas siempre en la página oficial del proceso antes de presentar una oferta.</p>
       </div>
     </section>
 
@@ -454,9 +484,10 @@
         <h2>Metodología y limitaciones</h2>
         <ul>
           <li><strong>Todo el historial:</strong> por defecto se muestran todos los años disponibles en SECOP II (desde 2017). Las sumas y conteos los calcula directamente SECOP, por eso la página no necesita descargar los miles de contratos y carga rápido. Puedes escoger un año en «Periodo».</li>
-          <li><strong>Fuentes:</strong> el tablero usa «SECOP II – Contratos electrónicos» (jbjy-vk9h). El buscador usa «SECOP Integrado» (rpmr-utcd), que reúne SECOP I y SECOP II. Ambas son publicadas por Colombia Compra Eficiente en datos.gov.co.</li>
+          <li><strong>Fuentes:</strong> el tablero usa «SECOP II – Contratos electrónicos» (jbjy-vk9h); la pestaña Licitaciones usa «SECOP II – Procesos de contratación» (p6dx-8zbt). El buscador usa «SECOP Integrado» (rpmr-utcd), que reúne SECOP I y SECOP II. Ambas son publicadas por Colombia Compra Eficiente en datos.gov.co.</li>
           <li><strong>Qué entidades se incluyen:</strong> las que SECOP registra con ciudad «Barrancabermeja», más las entidades del Distrito que SECOP registra con ciudad «No Definido»: la Alcaldía Distrital (NIT 890201900), la E.S.E. Barrancabermeja (829001846), el Instituto Universitario de la Paz (800024581), las instituciones educativas Diego Hernández de Gallegos y Los Laureles, y la oficina del Ministerio del Trabajo en Barrancabermeja. Puede haber otras entidades del Distrito registradas sin ciudad que todavía no estén incluidas.</li>
-          <li><strong>Contratos de otras entidades en Barrancabermeja:</strong> si una entidad de otro municipio (por ejemplo, la Gobernación o un ministerio) contrata una obra en Barrancabermeja, no aparece en el tablero. Encuéntrala en el buscador con la opción «Toda Colombia».</li>
+          <li><strong>Solo Barrancabermeja:</strong> toda la página, incluido el buscador y las licitaciones, muestra únicamente entidades de Barrancabermeja. Si una entidad de otro municipio (por ejemplo, la Gobernación o un ministerio) contrata una obra en Barrancabermeja, no aparece aquí; se puede consultar en el buscador oficial de SECOP.</li>
+          <li><strong>Licitaciones:</strong> se consultan en vivo en «SECOP II – Procesos de contratación» (p6dx-8zbt), con las mismas entidades del tablero y sin la contratación directa. «Recibiendo ofertas» = la fecha de cierre de ofertas aún no ha pasado (o, si la entidad no publicó cierre, el proceso abierto tiene menos de 30 días). «En evaluación» = ya cerró la recepción y la entidad está evaluando. «Adjudicadas» = la entidad ya escogió al ganador.</li>
           <li><strong>Duplicados:</strong> cada contrato se cuenta una sola vez, usando su identificador único. En el buscador, si un contrato aparece varias veces por modificaciones, se muestra la versión de mayor valor.</li>
           <li><strong>Estado:</strong> se muestra el estado que reporta la entidad. «Modificado» significa que el contrato tuvo cambios; no indica si está en ejecución o terminado. No se asume que un contrato terminó solo porque pasó su fecha final.</li>
           <li><strong>Empresas y personas:</strong> se clasifican por el tipo de documento del contratista: NIT = empresa; cédula, cédula de extranjería, pasaporte o permiso de protección = persona natural.</li>
